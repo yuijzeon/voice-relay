@@ -1,17 +1,17 @@
 # voice-relay
 
-Voice relay for the Hermes phone-call pipeline. It bridges a WebRTC client
-(the phone) and the CPA voice backend: Opus audio is forwarded without
-transcoding, and JSON control events (session start, mute, subtitles,
-tool-delegation notifications) are translated over an `oai-events` style
-HTTP channel.
+Use Hermes Live Chat on an iPhone with Codex Live, without modifying the Hermes iOS app.
+
+**Request flow:** Hermes iOS Live Chat → voice-relay → CLIProxyAPI (CPA) → Codex Live, authenticated by CLIProxyAPI using Codex OAuth.
+
+CLIProxyAPI handles Codex OAuth. The relay does not handle the OAuth login or refresh tokens. It forwards Opus audio without transcoding and translates JSON control events (session start, mute, subtitles, and tool-delegation notifications) on the WebRTC data channel.
 
 Two independent implementations live side by side:
 
 | Directory | Stack | Status |
 |-----------|-------|--------|
-| [`go/`](go/) | [pion WebRTC](https://github.com/pion/webrtc) (Go) | Deployed version |
-| [`rust/`](rust/) | [str0m](https://github.com/algesten/str0m) (Rust) | Prototype, not deployed |
+| [`go/`](go/) | [pion WebRTC](https://github.com/pion/webrtc) (Go) | Previously deployed; alternative implementation |
+| [`rust/`](rust/) | [str0m](https://github.com/algesten/str0m) (Rust) | Deployed in my setup for iPhone Live Chat testing |
 
 Both speak the same HTTP signaling protocol and the same secret-file layout,
 so they can be swapped against the same client and backend.

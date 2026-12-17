@@ -1,6 +1,6 @@
 # Rust WebRTC voice relay
 
-Standalone Rust/str0m prototype. It forwards Opus without transcoding and translates JSON events over `oai-events`. The two WebRTC connections negotiate their own RTP payload type numbers. This project was not deployed and does not replace the existing Go relay.
+Standalone Rust/str0m relay. It forwards Opus without transcoding and translates JSON events over `oai-events`. The two WebRTC connections negotiate their own RTP payload type numbers. This version is deployed in my setup for iPhone Live Chat testing; the Go implementation remains an alternative.
 
 ## Run on the ARM64 runner
 
@@ -25,4 +25,4 @@ The project targets `aarch64-unknown-linux-musl` in its local Cargo configuratio
 - The original handshake loop treated future deadlines as expired. It now yields until a timeout is due. RTP writes use the transmit stream already negotiated by SDP and drive the media queue with the current time.
 - On the x86_64 CPA host, the real upstream probe passed using port 8348 and `VOICE_CPA_ICE_IP` set to the host's routable interface. An A/B probe with loopback upstream stayed in ICE Checking and received no audio; using the routable interface yielded 12.91 s connected, 646 outbound and 378 inbound RTP packets, 276 decoded audio frames, `session.started` and `input_audio.resumed`.
 - `probe-cpa.sh` starts an ephemeral container with loopback-only HTTP signalling, secret files mounted read-only, and a routeable upstream ICE bind supplied as its second argument. It checks both RTP directions and stops the test container. It does not change production routing.
-- The CPA origin is HTTP-only; keep it local or behind a trusted network boundary. iPhone audio/interruptions, long calls and production readiness were not verified. Do not replace the deployed Go relay on the strength of automated tests alone.
+- Keep the HTTP-only CPA origin local or on a trusted network. Basic iPhone Live Chat has been tried in my setup, but long calls, interruptions, and occasional audio distortion still need more testing.
