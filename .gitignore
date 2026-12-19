@@ -9,3 +9,5 @@ voice-relay-cleanup
 *.log
 *.ps1
 .hermes-tmp.*
+.venv/
+node_modules/
