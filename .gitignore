@@ -1,4 +1,15 @@
+# Build artifacts and local scratch — never committed
+bin/
+obj/
+out/
+publish/
 target/
 voice-relay
 voice-relay-cleanup
 *.log
+*.ps1
+.hermes-tmp.*
+
+# Implementation trees are tracked on their own branch only;
+# hide a foreign implementation tree left behind by another checkout.
+dotnet/
