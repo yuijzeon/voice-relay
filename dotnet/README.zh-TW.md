@@ -1,5 +1,7 @@
 # .NET Native AOT 語音中繼（GStreamer）
 
+[English](README.md) | **正體中文**
+
 .NET 版使用 GStreamer 作為即時 WebRTC 後端。原生發布支援 Linux x64；可在 WSL Ubuntu 建置與驗證。需要 .NET 10 SDK、clang、GStreamer 開發套件及執行階段外掛。完整相依清單、容器建置與部署設定請見 [GStreamer 手冊](src/VoiceRelay.GStreamer/README.md)。
 
 從 repo 根目錄執行：
