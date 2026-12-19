@@ -11,7 +11,7 @@ use std::{
     net::IpAddr,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -39,7 +39,7 @@ use webrtc::{
 
 use crate::{
     cpa::ExchangeError,
-    session::{Leg, VoiceSession},
+    session::{CallEnd, ConnectionState, ConnectionWatch, Leg, MAX_CALL_DURATION, VoiceSession},
 };
 
 #[cfg(test)]
@@ -79,26 +79,35 @@ pub(crate) struct WebRtcRelay {
 
 struct Call {
     stop: CancellationToken,
-    peers: Vec<Peer>,
-    reservation: Option<(OwnedSemaphorePermit, TaskTrackerToken)>,
+    phone: Option<Peer>,
+    cpa: Option<Peer>,
+    _reservation: (OwnedSemaphorePermit, TaskTrackerToken),
 }
 
-impl Drop for Call {
-    fn drop(&mut self) {
+impl Call {
+    async fn close(self) {
         self.stop.cancel();
-        if self.peers.is_empty() {
-            return;
+        // The reservation stays owned by this call until both peers close.
+        for peer in [&self.phone, &self.cpa].into_iter().flatten() {
+            let _ = peer.close().await;
         }
-        let peers = std::mem::take(&mut self.peers);
-        let reservation = self.reservation.take();
-        tokio::spawn(async move {
-            // Retain the permit until both sockets/peers have been closed, even
-            // when the HTTP request was dropped mid-negotiation.
-            for peer in peers {
-                let _ = peer.close().await;
-            }
-            drop(reservation);
-        });
+        for peer in [&self.phone, &self.cpa].into_iter().flatten() {
+            peer.events.audio_tasks.close();
+            peer.events.audio_tasks.wait().await;
+        }
+        let totals = |peer: &Option<Peer>| {
+            peer.as_ref()
+                .map_or((0, 0), |peer| peer.events.rtp.totals())
+        };
+        let (phone_rtp_received, phone_rtp_enqueue_failures) = totals(&self.phone);
+        let (cpa_rtp_received, cpa_rtp_enqueue_failures) = totals(&self.cpa);
+        tracing::info!(
+            phone_rtp_received,
+            phone_rtp_enqueue_failures,
+            cpa_rtp_received,
+            cpa_rtp_enqueue_failures,
+            "call ended: RTP totals by source leg"
+        );
     }
 }
 
@@ -124,8 +133,9 @@ impl WebRtcRelay {
         }
         Ok(Call {
             stop: self.stopping.child_token(),
-            peers: Vec::with_capacity(2),
-            reservation: Some((permit, token)),
+            phone: None,
+            cpa: None,
+            _reservation: (permit, token),
         })
     }
 
@@ -142,25 +152,41 @@ impl WebRtcRelay {
 
     pub(crate) async fn open<F>(
         &self,
-        offer: &str,
-        exchange: impl FnOnce(String) -> F,
+        offer: String,
+        exchange: impl FnOnce(String) -> F + Send + 'static,
     ) -> Result<(String, String), SetupError>
     where
-        F: Future<Output = Result<(String, String), ExchangeError>>,
+        F: Future<Output = Result<(String, String), ExchangeError>> + Send + 'static,
     {
-        let phone_pt = opus_pt(offer).ok_or(SetupError::Media("phone Opus payload"))?;
+        let phone_pt = opus_pt(&offer).ok_or(SetupError::Media("phone Opus payload"))?;
         let mut call = self.reserve()?;
         let stop = call.stop.clone();
-        let result = tokio::select! {
-            biased;
-            _ = stop.cancelled() => Err(SetupError::Unavailable),
-            result = time::timeout(Duration::from_secs(35), self.negotiate(&mut call, offer, phone_pt, exchange)) => {
-                result.unwrap_or(Err(SetupError::Media("setup deadline")))
+        let pending = stop.clone().drop_guard();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let relay = self.clone();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = stop.cancelled() => Err(SetupError::Unavailable),
+                result = time::timeout(Duration::from_secs(35), relay.negotiate(&mut call, &offer, phone_pt, exchange)) => {
+                    result.unwrap_or(Err(SetupError::Media("setup deadline")))
+                }
+            };
+            match result {
+                Ok((answer, id, session)) => {
+                    if reply.send(Ok((answer, id))).is_ok() {
+                        supervise(&call, session).await;
+                    }
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
             }
-        }?;
-        let (answer, id, session) = result;
-        tokio::spawn(supervise(call, session));
-        Ok((answer, id))
+            call.close().await;
+        });
+        let result = answer.await.map_err(|_| SetupError::Unavailable)?;
+        pending.disarm();
+        result
     }
 
     async fn negotiate<F>(
@@ -180,16 +206,15 @@ impl WebRtcRelay {
                 tracing::debug!(%err, "create phone peer");
                 SetupError::Media("create phone peer")
             })?;
-        call.peers.push(phone);
+        call.phone = Some(phone);
         let cpa = create_peer(CPA_PT, None, Leg::Cpa, &session, &call.stop)
             .await
             .map_err(|err| {
                 tracing::debug!(%err, "create CPA peer");
                 SetupError::Media("create CPA peer")
             })?;
-        call.peers.push(cpa);
-        let phone = &call.peers[0];
-        let cpa = &call.peers[1];
+        let cpa = call.cpa.insert(cpa);
+        let phone = call.phone.as_ref().expect("phone peer registered");
         let channel = cpa
             .pc
             .create_data_channel(CONTROL_LABEL, None)
@@ -352,6 +377,31 @@ impl Peer {
     }
 }
 
+#[derive(Default)]
+struct RtpCounters {
+    received: AtomicU64,
+    enqueue_failures: AtomicU64,
+}
+
+impl RtpCounters {
+    fn received(&self) {
+        self.received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    async fn forward<T, E>(&self, write: impl Future<Output = Result<T, E>>) {
+        if write.await.is_err() {
+            self.enqueue_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn totals(&self) -> (u64, u64) {
+        (
+            self.received.load(Ordering::Relaxed),
+            self.enqueue_failures.load(Ordering::Relaxed),
+        )
+    }
+}
+
 struct PeerEvents {
     leg: Leg,
     session: Arc<VoiceSession>,
@@ -360,6 +410,8 @@ struct PeerEvents {
     gathered: watch::Sender<RTCIceGatheringState>,
     control_bound: Arc<AtomicBool>,
     audio_destination: OnceLock<(Arc<TrackLocalStaticRTP>, u32, u8)>,
+    audio_tasks: TaskTracker,
+    rtp: Arc<RtpCounters>,
 }
 
 #[async_trait::async_trait]
@@ -373,7 +425,7 @@ impl PeerConnectionEventHandler for PeerEvents {
         if !self.stop.is_cancelled() {
             tracing::info!(leg = ?self.leg, ?state, "peer state changed");
         }
-        if matches!(state, PeerState::Failed | PeerState::Closed) {
+        if connection_state(state).is_terminal() {
             self.stop.cancel();
         }
     }
@@ -410,12 +462,14 @@ impl PeerConnectionEventHandler for PeerEvents {
             return;
         };
         let stop = self.stop.clone();
-        tokio::spawn(async move {
+        let rtp = self.rtp.clone();
+        self.audio_tasks.spawn(async move {
             tokio::select! {
                 _ = stop.cancelled() => {},
                 _ = async {
                     while let Some(event) = remote.poll().await {
                         if let TrackRemoteEvent::OnRtpPacket(mut packet) = event {
+                            rtp.received();
                             if !remote.codec(packet.header.ssrc).await.is_some_and(|codec| codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_OPUS)) {
                                 continue;
                             }
@@ -426,7 +480,7 @@ impl PeerConnectionEventHandler for PeerEvents {
                             packet.header.extension_profile = 0;
                             packet.header.extensions.clear();
                             packet.header.csrc.clear();
-                            let _ = local.write_rtp(packet).await;
+                            rtp.forward(local.write_rtp(packet)).await;
                         }
                     }
                 } => {},
@@ -473,6 +527,8 @@ async fn create_peer(
         gathered: watch::Sender::new(RTCIceGatheringState::New),
         control_bound: Arc::new(AtomicBool::new(false)),
         audio_destination: OnceLock::new(),
+        audio_tasks: TaskTracker::new(),
+        rtp: Arc::default(),
     });
     let pc = PeerConnectionBuilder::new()
         .with_media_engine(engine)
@@ -600,29 +656,18 @@ fn bind_control(
     });
 }
 
-#[derive(Default)]
-struct ConnectionWatch {
-    unhealthy_since: Option<Instant>,
-}
-
-impl ConnectionWatch {
-    fn expired(&mut self, now: Instant, states: [PeerState; 2]) -> bool {
-        if states
-            .iter()
-            .any(|s| matches!(s, PeerState::Failed | PeerState::Closed))
-        {
-            return true;
-        }
-        if states == [PeerState::Connected; 2] {
-            self.unhealthy_since = None;
-            return false;
-        }
-        now.duration_since(*self.unhealthy_since.get_or_insert(now)) >= Duration::from_secs(30)
+fn connection_state(state: PeerState) -> ConnectionState {
+    match state {
+        PeerState::Connected => ConnectionState::Connected,
+        PeerState::Failed | PeerState::Closed => ConnectionState::Terminal,
+        _ => ConnectionState::Pending,
     }
 }
 
-async fn supervise(call: Call, session: Arc<VoiceSession>) {
-    let limit = time::sleep(Duration::from_secs(2 * 60 * 60));
+async fn supervise(call: &Call, session: Arc<VoiceSession>) {
+    let phone = call.phone.as_ref().expect("phone peer negotiated");
+    let cpa = call.cpa.as_ref().expect("CPA peer negotiated");
+    let limit = time::sleep(MAX_CALL_DURATION);
     tokio::pin!(limit);
     let mut tick = time::interval(Duration::from_millis(100));
     let mut watch = ConnectionWatch::default();
@@ -631,14 +676,17 @@ async fn supervise(call: Call, session: Arc<VoiceSession>) {
             _ = call.stop.cancelled() => break,
             _ = &mut limit => { tracing::info!("maximum call duration reached"); break; },
             now = tick.tick() => {
-                let states = [call.peers[0].connection_state(), call.peers[1].connection_state()];
-                if watch.expired(now, states) {
-                    tracing::info!(phone = ?states[0], cpa = ?states[1], "peer connection deadline reached");
-                    break;
-                }
-                if let Some(reason) = session.end_reason(now, states[1] == PeerState::Connected) {
-                    tracing::info!(reason, "session deadline reached");
-                    break;
+                let states = [phone.connection_state(), cpa.connection_state()];
+                match watch.end_reason(&session, now, states.map(connection_state)) {
+                    Some(CallEnd::PeerDeadline) => {
+                        tracing::info!(phone = ?states[0], cpa = ?states[1], "peer connection deadline reached");
+                        break;
+                    }
+                    Some(CallEnd::SessionDeadline(reason)) => {
+                        tracing::info!(reason, "session deadline reached");
+                        break;
+                    }
+                    None => {}
                 }
             }
         }

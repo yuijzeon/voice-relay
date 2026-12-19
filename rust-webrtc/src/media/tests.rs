@@ -51,9 +51,10 @@ async fn dropping_setup_closes_registered_peer_before_freeing_slot() {
     )
     .await
     .unwrap();
-    pending.peers.push(peer.clone());
-    drop(pending);
+    pending.phone = Some(peer.clone());
+    let cleanup = pending.close();
     assert!(relay.reserve().is_err(), "peer cleanup still owns the slot");
+    cleanup.await;
     drop(calls);
     relay.shutdown().await;
     assert_eq!(peer.connection_state(), PeerState::Closed);
@@ -61,18 +62,17 @@ async fn dropping_setup_closes_registered_peer_before_freeing_slot() {
     assert!(relay.reserve().is_err(), "no admission after shutdown");
 }
 
-#[test]
-fn transient_disconnection_deadline_is_relative_and_resets() {
-    let start = Instant::now();
-    let mut watch = ConnectionWatch::default();
-    let bad = [PeerState::Connected, PeerState::Disconnected];
-    let good = [PeerState::Connected; 2];
-    assert!(!watch.expired(start, good));
-    let outage = start + Duration::from_secs(90);
-    assert!(!watch.expired(outage, bad));
-    assert!(!watch.expired(outage + Duration::from_secs(29), bad));
-    assert!(!watch.expired(outage + Duration::from_secs(30), good));
-    let next_outage = outage + Duration::from_secs(60);
-    assert!(!watch.expired(next_outage, bad));
-    assert!(watch.expired(next_outage + Duration::from_secs(30), bad));
+#[tokio::test]
+async fn rtp_totals_count_received_packets_and_only_failed_writes_per_source() {
+    let phone = RtpCounters::default();
+    let cpa = RtpCounters::default();
+    phone.received();
+    phone.forward(async { Ok::<_, ()>(()) }).await;
+    phone.received(); // Filtered before forwarding.
+    phone.received();
+    phone.forward(async { Err::<(), _>(()) }).await;
+    cpa.received();
+    cpa.forward(async { Ok::<_, ()>(()) }).await;
+    assert_eq!(phone.totals(), (3, 1));
+    assert_eq!(cpa.totals(), (1, 0));
 }

@@ -97,9 +97,10 @@ async fn open(State(state): State<Signaling>, request: Request) -> Response {
         return invalid_offer();
     };
     let call = new_call_id();
-    let exchange = |sdp| state.cpa.exchange(sdp, &call, &root["session"]);
+    let options = root["session"].clone();
+    let exchange = move |sdp| async move { state.cpa.exchange(sdp, &call, &options).await };
     let (protocol, result) = match &state.relay {
-        Some(relay) => ("live", relay.open(offer, exchange).await),
+        Some(relay) => ("live", relay.open(offer.to_owned(), exchange).await),
         None => (
             "frameless_bidi",
             exchange(offer.to_owned()).await.map_err(SetupError::from),

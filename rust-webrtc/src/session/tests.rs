@@ -83,3 +83,51 @@ fn explicit_close_leaves_a_grace_period_for_forwarding() {
     assert!(!session.expired(now + Duration::from_millis(499), false));
     assert!(session.expired(now + Duration::from_millis(500), false));
 }
+
+#[test]
+fn terminal_peer_takes_precedence_over_phone_close() {
+    let session = VoiceSession::new();
+    let mut watch = ConnectionWatch::default();
+    let now = Instant::now();
+    session.receive(Leg::Phone, br#"{"type":"session.close"}"#, now);
+    let due = now + Duration::from_millis(500);
+    assert_eq!(
+        watch.end_reason(&session, due, [ConnectionState::Connected; 2]),
+        Some(CallEnd::SessionDeadline("phone_requested_close")),
+    );
+    for states in [
+        [ConnectionState::Terminal, ConnectionState::Connected],
+        [ConnectionState::Connected, ConnectionState::Terminal],
+    ] {
+        assert_eq!(
+            watch.end_reason(&session, due, states),
+            Some(CallEnd::PeerDeadline)
+        );
+    }
+}
+
+#[test]
+fn transient_disconnection_deadline_is_relative_and_resets() {
+    let session = VoiceSession::new();
+    let start = Instant::now();
+    let mut watch = ConnectionWatch::default();
+    let bad = [ConnectionState::Connected, ConnectionState::Pending];
+    let good = [ConnectionState::Connected; 2];
+    assert_eq!(watch.end_reason(&session, start, good), None);
+    let outage = start + Duration::from_secs(90);
+    assert_eq!(watch.end_reason(&session, outage, bad), None);
+    assert_eq!(
+        watch.end_reason(&session, outage + Duration::from_secs(29), bad),
+        None
+    );
+    assert_eq!(
+        watch.end_reason(&session, outage + Duration::from_secs(30), good),
+        None
+    );
+    let next_outage = outage + Duration::from_secs(60);
+    assert_eq!(watch.end_reason(&session, next_outage, bad), None);
+    assert_eq!(
+        watch.end_reason(&session, next_outage + Duration::from_secs(30), bad),
+        Some(CallEnd::PeerDeadline)
+    );
+}

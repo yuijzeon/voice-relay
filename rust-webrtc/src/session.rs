@@ -9,6 +9,55 @@ mod tests;
 const OUTBOX_LIMIT: usize = 128;
 const CONTROL_LIMIT: usize = 16_384; // relay JSON policy, independent of SCTP receive buffer
 
+pub(crate) const MAX_CALL_DURATION: Duration = Duration::from_secs(2 * 60 * 60);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionState {
+    Connected,
+    Pending,
+    Terminal,
+}
+
+impl ConnectionState {
+    pub(crate) fn is_terminal(self) -> bool {
+        self == Self::Terminal
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CallEnd {
+    PeerDeadline,
+    SessionDeadline(&'static str),
+}
+
+#[derive(Default)]
+pub(crate) struct ConnectionWatch {
+    unhealthy_since: Option<Instant>,
+}
+
+impl ConnectionWatch {
+    pub(crate) fn end_reason(
+        &mut self,
+        session: &VoiceSession,
+        now: Instant,
+        states: [ConnectionState; 2],
+    ) -> Option<CallEnd> {
+        if states.into_iter().any(ConnectionState::is_terminal) {
+            return Some(CallEnd::PeerDeadline);
+        }
+        if states == [ConnectionState::Connected; 2] {
+            self.unhealthy_since = None;
+        } else if now.duration_since(*self.unhealthy_since.get_or_insert(now))
+            >= Duration::from_secs(30)
+        {
+            return Some(CallEnd::PeerDeadline);
+        }
+        session
+            .end_reason(now, states[1] == ConnectionState::Connected)
+            .map(CallEnd::SessionDeadline)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Leg {
     Phone,
@@ -123,7 +172,7 @@ impl VoiceSession {
         self.end_reason(now, cpa_connected).is_some()
     }
 
-    pub(crate) fn end_reason(&self, now: Instant, cpa_connected: bool) -> Option<&'static str> {
+    fn end_reason(&self, now: Instant, cpa_connected: bool) -> Option<&'static str> {
         let deadlines = self.deadlines.lock().unwrap();
         if deadlines.close.is_some_and(|deadline| now >= deadline) {
             return Some("phone_requested_close");
