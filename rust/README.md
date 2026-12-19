@@ -1,5 +1,7 @@
 # Rust WebRTC voice relay
 
+**English** | [正體中文](README.zh-TW.md)
+
 Standalone Rust/str0m prototype. It forwards Opus without transcoding and translates JSON events over `oai-events`. The two WebRTC connections negotiate their own RTP payload type numbers. This project was not deployed and does not replace the existing Go relay.
 
 ## Run on the ARM64 runner
