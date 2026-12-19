@@ -1,0 +1,15 @@
+# Python dependencies for the existing independent aiortc loopback only.
+# The Rust executable does not load libssl or require Python.
+aioice==0.15.1
+aiortc==1.14.0
+av==16.1.0
+cffi==2.1.1
+cryptography==46.0.7
+dnspython==2.9.2
+google-crc32c==1.9.1
+ifaddr==0.2.0
+pycparser==3.12
+pyee==16.1.0
+pylibsrtp==1.1.0
+pyOpenSSL==25.3.0
+typing-extensions==4.16.0
