@@ -1,5 +1,7 @@
 # Rust/Tokio WebRTC 語音中繼
 
+[English](README.md) | **正體中文**
+
 `voice-relay-webrtc` 是獨立執行檔，不需要舊的 `rust/`（str0m）、Go 或 .NET。Axum 接收 signaling；reqwest 向 CPA 換取 SDP；兩個 webrtc-rs peer 各自終止 WebRTC。Opus RTP 不解碼、不重新編碼：保留 payload、sequence number 和 timestamp，移除來源 RTP extensions/CSRC，由目的 leg 套用自己的 SSRC 與 payload type。電話 leg 使用 offer 的 Opus PT（已驗證 96 與 111），CPA leg 使用 PT 111。ICE、DTLS、SRTP、SCTP 都由 webrtc-rs 處理。
 
 `main.rs` 以建構式組裝 `Config`、`CpaClient`、`WebRtcRelay` 與 HTTP router。`VoiceSession` 管理通話內的事件轉換、雙向有界 FIFO 和結束期限；不持有 HTTP 或 WebRTC peer。每方向各一個控制訊息 writer，目的 data channel 一開啟便開始排空佇列。每方向最多暫存 128 筆，滿時淘汰最舊訊息；中繼只處理不超過 16 KiB 的 JSON 控制訊息。
@@ -40,6 +42,8 @@ exe="${CARGO_TARGET_DIR:-target}/release/voice-relay-webrtc"
 .venv/bin/python ../dotnet/tests/native_loopback.py "$exe" --phone-pt 96 --empty-controls
 .venv/bin/python ../dotnet/tests/native_loopback.py "$exe" --phone-pt 111 --legacy-caption-delay 60000 --empty-controls
 ```
+
+`dotnet/tests/` 下的探測腳本位於 `net-gstreamer` 分支；執行上述指令前請先檢出該分支（或複製該目錄）。
 
 可加 `PROBE_RELAY_ICE_IP=<本機可達的介面位址>` 驗證電話 answer 只公布指定 candidate。Loopback 使用共用的 .NET 測試腳本與兩個獨立的 aiortc peer，驗證鑑權、CPA offer/answer、首則字幕不需後續事件即送達、FIFO、delegation、mute/unmute、雙向各 30 個 48 kHz Opus 解碼音訊 frame。這不涵蓋 e2、真實 CPA 或裝置／跨網路通話。
 
