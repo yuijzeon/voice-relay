@@ -1,4 +1,11 @@
+# Build artifacts and local scratch — never committed
+bin/
+obj/
+out/
+publish/
 target/
 voice-relay
 voice-relay-cleanup
 *.log
+*.ps1
+.hermes-tmp.*
