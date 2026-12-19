@@ -1,5 +1,7 @@
 # Go relay (pion WebRTC)
 
+**English** | [正體中文](README.zh-TW.md)
+
 ```sh
 cd go
 go build .          # produces the relay binary
